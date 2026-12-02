@@ -52,7 +52,6 @@ pub struct TextureArray(Box<[Texture2D; NUM_TEXTURES]>);
 
 impl std::ops::Index<TextureKind> for TextureArray {
     type Output = Texture2D;
-
     fn index(&self, index: TextureKind) -> &Self::Output {
         &self.0[index as usize]
     }
@@ -65,6 +64,8 @@ pub struct App {
     board_offset: (f32, f32),
     game: Game,
     perspective: Player,
+    // TODO: need to save computed moves so they are not recomputed every frame
+    selected_piece: Option<Square>,
 }
 
 impl App {
@@ -75,44 +76,67 @@ impl App {
             board_offset: (0., 0.),
             game: Game::new(Player::White),
             perspective: Player::White,
+            selected_piece: None,
         };
         new.window_resized(rl);
         new
     }
 
-    pub fn handle_input(self: &mut Self, rl: &RaylibHandle) {
+    pub fn handle_input(&mut self, rl: &RaylibHandle) {
         if rl.is_window_resized() {
             self.window_resized(rl);
         }
 
         // TODO: for testing, remove later
         if rl.is_key_pressed(KeyboardKey::KEY_SPACE) {
-            self.perspective = if self.perspective == Player::White {
-                Player::Black
-            } else {
-                Player::White
-            };
+            self.perspective = !self.perspective;
             println!("perspective: {:?}", self.perspective);
+        }
+
+        if self.game.to_move != self.game.player {
+            return;
+        }
+
+        // TODO: for testing, remove later
+        if rl.is_key_pressed(KeyboardKey::KEY_ENTER) {
+            self.game.make_move_assume_legal(Move {
+                from: Square::from_name("e2").unwrap(),
+                to: Square::from_name("e4").unwrap(),
+            });
+            println!("moves: {:?}", self.game.moves)
+        }
+
+        if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT) {
+            self.selected_piece = None;
         }
 
         let Vector2 { x: mouse_x, y: mouse_y } = rl.get_mouse_position();
         if let Some(square) = self.screen_to_coords(mouse_x, mouse_y) {
             if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
-                println!("{}", square.name())
-            }
+                println!("clicked on {}", square.name());
 
-            if let Some(piece) = &self.game.board[square.to_index()] {
-                if piece.owner == self.game.player {
-                    rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_POINTING_HAND);
-                } else {
-                    rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_DEFAULT);
+                if let Some(piece) = &self.game.board[square.to_index()]
+                    && piece.owner == self.game.player
+                {
+                    self.selected_piece = Some(square);
                 }
             }
+
+            // NOTE: this code changes the cursor when hovering a movable piece, but running
+            //       through WSL it is extremely slow and causes weird freezes, so it is disabled
+            //       for now
+            // if let Some(piece) = &self.game.board[square.to_index()] {
+            //     if piece.owner == self.game.player {
+            //         rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_POINTING_HAND);
+            //     } else {
+            //         rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_DEFAULT);
+            //     }
+            // }
         }
     }
 
     /// Callback for whenever the window is resized
-    fn window_resized(self: &mut Self, rl: &RaylibHandle) {
+    fn window_resized(&mut self, rl: &RaylibHandle) {
         let width = rl.get_screen_width();
         let height = rl.get_screen_height();
         if width <= height {
@@ -127,7 +151,7 @@ impl App {
     }
 
     /// Convert the given (0-indexed) rank and file into screen pixel coordinates
-    fn coords_to_screen(self: &Self, rank: u8, file: u8) -> (f32, f32) {
+    fn coords_to_screen(&self, rank: u8, file: u8) -> (f32, f32) {
         let (offset_rank, offset_file) = match self.perspective {
             Player::White => (7 - rank, file),
             Player::Black => (rank, 7 - file),
@@ -138,7 +162,7 @@ impl App {
         (x, y)
     }
 
-    fn screen_to_coords(self: &Self, x: f32, y: f32) -> Option<Square> {
+    fn screen_to_coords(&self, x: f32, y: f32) -> Option<Square> {
         if x < self.board_offset.0 || x > self.board_offset.0 + self.square_width * 8. {
             return None;
         }
@@ -158,13 +182,14 @@ impl App {
     }
 
     /// Render the entire frame onto the given canvas
-    pub fn render(self: &Self, canvas: &mut RaylibDrawHandle) {
+    pub fn render(&self, canvas: &mut RaylibDrawHandle) {
         self.render_board(canvas);
         self.render_pieces(canvas);
+        self.render_moves_for_selected(canvas);
     }
 
     /// Render the background board squares onto the given canvas
-    fn render_board(self: &Self, canvas: &mut RaylibDrawHandle) {
+    fn render_board(&self, canvas: &mut RaylibDrawHandle) {
         let light_tex = &self.textures[TextureKind::LightSquare];
         let dark_tex = &self.textures[TextureKind::DarkSquare];
 
@@ -190,10 +215,19 @@ impl App {
                 canvas.draw_texture_pro(texture, src, dst, ROT_ORIGIN, ROT_ANGLE, Color::WHITE);
             }
         }
+
+        // highlight squares for the last move played
+        if let Some(last_move) = self.game.moves.last() {
+            for mov in [last_move.from, last_move.to] {
+                let (x, y) = self.coords_to_screen(mov.rank(), mov.file());
+                let dst = Rectangle { x, y, width: w, height: w };
+                canvas.draw_rectangle_pro(dst, ROT_ORIGIN, ROT_ANGLE, Color::SKYBLUE);
+            }
+        }
     }
 
     /// Render all the pieces onto the given canvas
-    fn render_pieces(self: &Self, canvas: &mut RaylibDrawHandle) {
+    fn render_pieces(&self, canvas: &mut RaylibDrawHandle) {
         const ROT_ORIGIN: Vector2 = Vector2 { x: 0., y: 0. };
         const ROT_ANGLE: f32 = 0.;
 
@@ -217,6 +251,25 @@ impl App {
         }
     }
 
+    /// Render the legal moves for the selected piece
+    fn render_moves_for_selected(&self, canvas: &mut RaylibDrawHandle) {
+        let Some(selected) = self.selected_piece else {
+            return;
+        };
+
+        // TODO: we should not be computing the moves here, they should be stored
+        for mov in self.game.legal_moves(selected) {
+            let (x, y) = self.coords_to_screen(mov.to.rank(), mov.to.file());
+            // TODO: big ugly red circle needs to go soon
+            canvas.draw_circle(
+                (x + self.square_width / 2.) as i32,
+                (y + self.square_width / 2.) as i32,
+                25.,
+                Color::RED,
+            );
+        }
+    }
+
     /// Panics if texture fails to load for now
     fn load_textures(rl: &mut RaylibHandle, rl_thread: &RaylibThread) -> TextureArray {
         let mut textures = Vec::with_capacity(NUM_TEXTURES);
@@ -233,7 +286,7 @@ impl App {
 }
 
 impl Piece {
-    pub fn texture_kind(self: &Self) -> TextureKind {
+    pub fn texture_kind(&self) -> TextureKind {
         match (&self.owner, &self.kind) {
             (Player::White, PieceKind::King) => TextureKind::WhiteKing,
             (Player::White, PieceKind::Queen) => TextureKind::WhiteQueen,

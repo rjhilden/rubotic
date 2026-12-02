@@ -22,10 +22,11 @@ impl Game {
         new
     }
 
-    pub fn reset(self: &mut Self) {
+    /// Reset the game to the starting state
+    pub fn reset(&mut self) {
         self.moves.clear();
 
-        // reset all to None
+        // reset all pieces to None
         for square in self.board.each_mut() {
             *square = None;
         }
@@ -45,11 +46,11 @@ impl Game {
             // set up major pieces
             self.board[coords_to_index(0, file)] = Some(Piece {
                 owner: Player::White,
-                kind: STARTING_PIECE_ORDER[file as usize].clone(),
+                kind: STARTING_PIECE_ORDER[file as usize],
             });
             self.board[coords_to_index(7, file)] = Some(Piece {
                 owner: Player::Black,
-                kind: STARTING_PIECE_ORDER[file as usize].clone(),
+                kind: STARTING_PIECE_ORDER[file as usize],
             });
 
             // set up pawns
@@ -59,6 +60,105 @@ impl Game {
                 Some(Piece { owner: Player::Black, kind: PieceKind::Pawn });
         }
     }
+
+    pub fn make_move_assume_legal(&mut self, mov: Move) {
+        let from_index = mov.from.to_index();
+        let moved_piece = self.board[from_index].clone();
+        self.board[from_index] = None;
+        self.board[mov.to.to_index()] = moved_piece.clone();
+
+        self.moves.push(mov);
+        self.to_move = !self.player;
+    }
+
+    fn is_enemy_piece_on_square(&self, player: Player, square: Square) -> bool {
+        if let Some(diagonal_piece) = &self.board[square.to_index()]
+            && diagonal_piece.owner != player
+        {
+            return true;
+        }
+        false
+    }
+
+    // TODO: maybe this should be an iterator so they can be filtered for legality with fewer allocations
+    /// Gets all potential moves for a piece, they need to be checked for legality.
+    /// For example, the diagonal captures for a pawn will be present even if there are no pieces
+    /// there, or a same-team piece
+    fn potential_moves(&self, from: Square) -> Vec<Move> {
+        let mut moves = Vec::new();
+        let Some(piece) = &self.board[from.to_index()] else {
+            return moves;
+        };
+
+        let (from_rank, from_file) = (from.rank(), from.file());
+        match (piece.owner, piece.kind) {
+            (Player::White, PieceKind::King) => todo!(),
+            (Player::White, PieceKind::Queen) => todo!(),
+            (Player::White, PieceKind::Rook) => todo!(),
+            (Player::White, PieceKind::Bishop) => todo!(),
+            (Player::White, PieceKind::Knight) => todo!(),
+            (Player::White, PieceKind::Pawn) => {
+                if from_rank == 1 {
+                    moves.push(Move { from, to: Square::new(3, from_file) });
+                }
+                moves.push(Move { from, to: Square::new(2, from_file) });
+
+                if from_file > 0
+                    && self.is_enemy_piece_on_square(
+                        piece.owner,
+                        Square::new(from_rank + 1, from_file - 1),
+                    )
+                {
+                    moves.push(Move { from, to: Square::new(from_rank + 1, from_file - 1) });
+                }
+                if from_file < 7
+                    && self.is_enemy_piece_on_square(
+                        piece.owner,
+                        Square::new(from_rank + 1, from_file + 1),
+                    )
+                {
+                    moves.push(Move { from, to: Square::new(from_rank + 1, from_file + 1) });
+                }
+
+                // TODO: en passant
+            }
+            (Player::Black, PieceKind::King) => todo!(),
+            (Player::Black, PieceKind::Queen) => todo!(),
+            (Player::Black, PieceKind::Rook) => todo!(),
+            (Player::Black, PieceKind::Bishop) => todo!(),
+            (Player::Black, PieceKind::Knight) => todo!(),
+            (Player::Black, PieceKind::Pawn) => {
+                if from.rank() == 6 {
+                    moves.push(Move { from, to: Square::new(4, from.file()) });
+                }
+                moves.push(Move { from, to: Square::new(5, from.file()) });
+            }
+        }
+
+        moves
+    }
+
+    fn is_move_legal(&self, mov: &Move) -> bool {
+        // TODO: implement
+        true
+    }
+
+    /// Return all legal moves for the piece on a given square
+    pub fn legal_moves(&self, from: Square) -> Vec<Move> {
+        // TODO: bad algorithm, unnecessary allocations
+        let mut moves = self.potential_moves(from);
+        let mut to_remove = Vec::new();
+        for (i, mov) in moves.iter().enumerate() {
+            if !self.is_move_legal(mov) {
+                to_remove.push(i);
+            }
+        }
+
+        for i in to_remove.into_iter().rev() {
+            moves.swap_remove(i);
+        }
+        moves
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Clone)]
@@ -67,13 +167,23 @@ pub struct Piece {
     pub kind: PieceKind,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Player {
     White,
     Black,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
+impl std::ops::Not for Player {
+    type Output = Player;
+    fn not(self) -> Self::Output {
+        match self {
+            Player::White => Player::Black,
+            Player::Black => Player::White,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum PieceKind {
     King,
     Queen,
@@ -112,22 +222,41 @@ impl Square {
         Square(BASE_VAL | rank_masked | file_masked)
     }
 
+    /// Create a new Square from its name, e.g. "e4"
+    pub fn from_name(name: &str) -> Option<Self> {
+        if name.len() != 2 {
+            return None;
+        }
+
+        let mut maybe_index = None;
+        // lookup can be much faster than linear but this is fine for now
+        for (i, square_name) in SQUARE_NAMES.iter().enumerate() {
+            if name == *square_name {
+                maybe_index = Some(i as u8);
+                break;
+            }
+        }
+
+        let index = maybe_index?;
+        Some(Square::new(index / 8, index % 8))
+    }
+
     #[inline(always)]
-    pub fn rank(self: Square) -> u8 {
+    pub fn rank(self) -> u8 {
         (self.0.get() & 0b0111_0000) >> 4
     }
 
     #[inline(always)]
-    pub fn file(self: Square) -> u8 {
+    pub fn file(self) -> u8 {
         self.0.get() & 0b0000_0111
     }
 
     #[inline(always)]
-    pub fn to_index(self: Square) -> usize {
+    pub fn to_index(self) -> usize {
         coords_to_index(self.rank(), self.file())
     }
 
-    pub fn name(self: Square) -> &'static str {
+    pub fn name(self) -> &'static str {
         SQUARE_NAMES[self.to_index()]
     }
 }
@@ -138,6 +267,12 @@ impl Default for Square {
     }
 }
 
+impl std::fmt::Display for Square {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.name())
+    }
+}
+
 /// Convert the given (0-based) rank and file to an index into the game board array
 #[inline(always)]
 pub fn coords_to_index(rank: u8, file: u8) -> usize {
@@ -145,7 +280,7 @@ pub fn coords_to_index(rank: u8, file: u8) -> usize {
 }
 
 #[rustfmt::skip]
-static SQUARE_NAMES: [&'static str; 64] = [
+static SQUARE_NAMES: [&str; 64] = [
     "a1", "b1", "c1", "d1", "e1", "f1", "g1", "h1",
     "a2", "b2", "c2", "d2", "e2", "f2", "g2", "h2",
     "a3", "b3", "c3", "d3", "e3", "f3", "g3", "h3",
