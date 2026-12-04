@@ -93,45 +93,36 @@ impl App {
             println!("perspective: {:?}", self.perspective);
         }
 
-        if self.game.to_move != self.game.player {
-            return;
-        }
-
-        // TODO: for testing, remove later
-        if rl.is_key_pressed(KeyboardKey::KEY_ENTER) {
-            self.game.make_move_assume_legal(Move {
-                from: Square::from_name("e2").unwrap(),
-                to: Square::from_name("e4").unwrap(),
-            });
-            println!("moves: {:?}", self.game.moves)
-        }
-
-        if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_RIGHT) {
-            self.selected_piece = None;
-        }
-
         let Vector2 { x: mouse_x, y: mouse_y } = rl.get_mouse_position();
-        if let Some(square) = self.screen_to_coords(mouse_x, mouse_y) {
-            if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
-                println!("clicked on {}", square.name());
-
-                if let Some(piece) = &self.game.board[square.to_index()]
-                    && piece.owner == self.game.player
-                {
-                    self.selected_piece = Some(square);
+        if let Some(hovered_square) = self.screen_to_coords(mouse_x, mouse_y) {
+            let maybe_hovered_piece = &self.game.board[hovered_square.to_index()];
+            match maybe_hovered_piece {
+                Some(piece) if piece.owner == self.game.player => {
+                    rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_POINTING_HAND)
                 }
+                _ => rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_DEFAULT),
             }
 
-            // NOTE: this code changes the cursor when hovering a movable piece, but running
-            //       through WSL it is extremely slow and causes weird freezes, so it is disabled
-            //       for now
-            // if let Some(piece) = &self.game.board[square.to_index()] {
-            //     if piece.owner == self.game.player {
-            //         rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_POINTING_HAND);
-            //     } else {
-            //         rl.set_mouse_cursor(MouseCursor::MOUSE_CURSOR_DEFAULT);
-            //     }
-            // }
+            if self.game.to_move != self.game.player {
+                return;
+            }
+
+            if rl.is_mouse_button_pressed(MouseButton::MOUSE_BUTTON_LEFT) {
+                println!("clicked on {}", hovered_square.name());
+
+                if let Some(clicked_piece) = maybe_hovered_piece
+                    && clicked_piece.owner == self.game.player
+                {
+                    self.selected_piece = Some(hovered_square);
+                } else if let Some(selected_piece) = self.selected_piece {
+                    let possible_move = Move { from: selected_piece, to: hovered_square };
+                    _ = self.game.make_move_if_legal(possible_move);
+                } else {
+                    if rl.get_mouse_delta().length() == 0. {
+                        self.selected_piece = None;
+                    }
+                }
+            }
         }
     }
 
@@ -221,7 +212,7 @@ impl App {
             for mov in [last_move.from, last_move.to] {
                 let (x, y) = self.coords_to_screen(mov.rank(), mov.file());
                 let dst = Rectangle { x, y, width: w, height: w };
-                canvas.draw_rectangle_pro(dst, ROT_ORIGIN, ROT_ANGLE, Color::SKYBLUE);
+                canvas.draw_rectangle_pro(dst, ROT_ORIGIN, ROT_ANGLE, Color::DODGERBLUE.alpha(0.3));
             }
         }
     }
