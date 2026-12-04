@@ -68,10 +68,27 @@ impl Game {
         self.board[mov.to.to_index()] = moved_piece.clone();
 
         self.moves.push(mov);
-        self.to_move = !self.player;
+        self.to_move = !self.to_move;
+        if self.to_move == !self.player {
+            self.make_opponent_move();
+        }
     }
 
-    fn is_enemy_piece_on_square(&self, player: Player, square: Square) -> bool {
+    /// Returns whether the move was made
+    pub fn make_move_if_legal(&mut self, mov: Move) -> bool {
+        if !self.is_move_legal(mov) {
+            return false;
+        }
+        self.make_move_assume_legal(mov);
+        true
+    }
+
+    fn make_opponent_move(&mut self) {
+        let mov = self.all_legal_moves_for_player(!self.player);
+        self.make_move_assume_legal(mov[0]);
+    }
+
+    fn is_opponent_piece_on_square(&self, player: Player, square: Square) -> bool {
         if let Some(diagonal_piece) = &self.board[square.to_index()]
             && diagonal_piece.owner != player
         {
@@ -82,8 +99,6 @@ impl Game {
 
     // TODO: maybe this should be an iterator so they can be filtered for legality with fewer allocations
     /// Gets all potential moves for a piece, they need to be checked for legality.
-    /// For example, the diagonal captures for a pawn will be present even if there are no pieces
-    /// there, or a same-team piece
     fn potential_moves(&self, from: Square) -> Vec<Move> {
         let mut moves = Vec::new();
         let Some(piece) = &self.board[from.to_index()] else {
@@ -104,7 +119,7 @@ impl Game {
                 moves.push(Move { from, to: Square::new(2, from_file) });
 
                 if from_file > 0
-                    && self.is_enemy_piece_on_square(
+                    && self.is_opponent_piece_on_square(
                         piece.owner,
                         Square::new(from_rank + 1, from_file - 1),
                     )
@@ -112,7 +127,7 @@ impl Game {
                     moves.push(Move { from, to: Square::new(from_rank + 1, from_file - 1) });
                 }
                 if from_file < 7
-                    && self.is_enemy_piece_on_square(
+                    && self.is_opponent_piece_on_square(
                         piece.owner,
                         Square::new(from_rank + 1, from_file + 1),
                     )
@@ -138,8 +153,9 @@ impl Game {
         moves
     }
 
-    fn is_move_legal(&self, mov: &Move) -> bool {
+    fn is_move_legal(&self, mov: Move) -> bool {
         // TODO: implement
+        _ = mov;
         true
     }
 
@@ -149,7 +165,7 @@ impl Game {
         let mut moves = self.potential_moves(from);
         let mut to_remove = Vec::new();
         for (i, mov) in moves.iter().enumerate() {
-            if !self.is_move_legal(mov) {
+            if !self.is_move_legal(*mov) {
                 to_remove.push(i);
             }
         }
@@ -158,6 +174,47 @@ impl Game {
             moves.swap_remove(i);
         }
         moves
+    }
+
+    fn all_legal_moves_for_player(&self, player: Player) -> Vec<Move> {
+        // TODO: remove hack for opponent moves
+        if player == self.player {
+            let mut moves = Vec::new();
+            self.piece_iter(player)
+                .for_each(|(_, square)| moves.append(&mut self.legal_moves(square)));
+            moves
+        } else {
+            vec![Move { from: Square::new(1, 2), to: Square::new(3, 4) }]
+        }
+    }
+
+    fn piece_iter(&self, player: Player) -> PieceIterator<'_> {
+        PieceIterator { player, board: &self.board, index: 0 }
+    }
+}
+
+struct PieceIterator<'a> {
+    player: Player,
+    board: &'a [Option<Piece>; 64],
+    index: usize,
+}
+
+impl<'a> Iterator for PieceIterator<'a> {
+    type Item = (Piece, Square);
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.index < 64 {
+            if let Some(piece) = &self.board[self.index]
+                && piece.owner == self.player
+            {
+                // SAFETY: Square::from_index returns None iff index > 64, which cannot be the
+                // value of self.index due to the while loop bounds
+                return Some((piece.clone(), unsafe {
+                    Square::from_index(self.index).unwrap_unchecked()
+                }));
+            }
+            self.index += 1;
+        }
+        None
     }
 }
 
@@ -193,7 +250,7 @@ pub enum PieceKind {
     Pawn,
 }
 
-#[derive(Debug, PartialEq, Eq, Clone)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Move {
     pub from: Square,
     pub to: Square,
@@ -220,6 +277,10 @@ impl Square {
         let file_masked = 0b0000_0111 & file;
         const BASE_VAL: NonZeroU8 = NonZeroU8::new(0b1000_1000).expect("literal is non-zero");
         Square(BASE_VAL | rank_masked | file_masked)
+    }
+
+    pub fn from_index(index: usize) -> Option<Self> {
+        (index <= 64).then(|| Square::new(index as u8 / 8, index as u8 % 8))
     }
 
     /// Create a new Square from its name, e.g. "e4"
